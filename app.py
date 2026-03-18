@@ -12,6 +12,8 @@
 #     * At most one coil per load with width < 700 mm
 #     * HOT priority first; then earlier windows; packing favors 3-coil loads
 #     * "Ship Together-n" items must be on the same load
+#     * NEW: Also group plain "Ship Together" (no number), e.g., "F-SHIP TOGETHER".
+#            Plain groups are keyed by the window token (e.g., F vs F2 are distinct).
 # - Outputs a results table, per-load details, and a CSV download.
 #
 # Data handling: This app does not persist any data. Inputs are processed in-memory,
@@ -97,9 +99,10 @@ def parse_window_cell(cell: str) -> Dict:
       - HOT / Hot (highest priority)
       - EXTRA / Extra (low priority)
       - A2..H2 (1st shift windows) and A..H (2nd shift windows)
-      - 'Ship Together-<n>' or 'Ship together <n>' (group tag)
+      - 'Ship Together-<n>' (numbered group) and plain 'Ship Together' (no number)
+        Plain groups are keyed by the detected window token (e.g., 'F' vs 'F2').
     Returns a dict with:
-      is_hot, is_extra, group_tag (e.g., 'ST-1' or None),
+      is_hot, is_extra, group_tag (e.g., 'ST-1' or 'ST-PLAIN-F'/'ST-PLAIN-F2'),
       window_letter (A..H or None), window_order (0..8 or 999/1000), label (original text).
     """
     if pd.isna(cell):
@@ -110,35 +113,44 @@ def parse_window_cell(cell: str) -> Dict:
     is_hot = "HOT" in up
     is_extra = "EXTRA" in up
 
-    # Ship Together group id
-    grp = None
-    m = re.search(r"SHIP\s*TOGETHER\s*[- ]?\s*(\d+)", up, flags=re.IGNORECASE)
-    if m:
-        grp = f"ST-{m.group(1)}"
-
-    # Window letter (A..H), capturing both A2..H2 and A..H
-    letter = None
-    m2 = re.search(r"\b([A-H])2\b", up)  # e.g., 'B2'
+    # Detect window token
+    # Prefer "([A-H])2" (1st shift like B2); else single letter A..H (2nd shift)
+    window_letter = None
+    window_is_shift2 = False
+    m2 = re.search(r"\b([A-H])2\b", up)
     if m2:
-        letter = m2.group(1)
+        window_letter = m2.group(1)
+        window_is_shift2 = True
     else:
-        # Single letter case, avoid matching chars in words (use word boundary)
-        m3 = re.search(r"\b([A-H])\b", up)
-        if m3:
-            letter = m3.group(1)
+        m1 = re.search(r"\b([A-H])\b", up)
+        if m1:
+            window_letter = m1.group(1)
+
+    # Ship Together groups:
+    # 1) Numbered: "Ship Together-<n>" → ST-<n>
+    # 2) Plain: contains "Ship Together" with no number → ST-PLAIN-<token> where token is 'A'..'H' or 'A2'..'H2'
+    grp = None
+    mnum = re.search(r"SHIP\s*TOGETHER\s*[- ]?\s*(\d+)", up, flags=re.IGNORECASE)
+    if mnum:
+        grp = f"ST-{mnum.group(1)}"
+    elif "SHIP TOGETHER" in up:
+        token = None
+        if window_letter:
+            token = f"{window_letter}{'2' if window_is_shift2 else ''}"
+        grp = f"ST-PLAIN-{token or 'GEN'}"
 
     if is_hot:
         window_order = 0  # force to top
     elif is_extra:
         window_order = 1000
     else:
-        window_order = WINDOW_ORDER_MAP.get(letter, 999)
+        window_order = WINDOW_ORDER_MAP.get(window_letter, 999)
 
     return dict(
         is_hot=is_hot,
         is_extra=is_extra,
         group_tag=grp,
-        window_letter=letter,
+        window_letter=window_letter,
         window_order=window_order,
         label=raw,
     )
@@ -548,7 +560,7 @@ with st.sidebar:
         format="%.0f",
         help="Total weight limit per truck/load."
     )
-    st.caption("Rules: 2–3 coils/load; at most one coil with width < 700 mm per load; Ship Together items stay together; HOT first.")
+    st.caption("Rules: 2–3 coils/load; at most one coil with width < 700 mm per load; Ship Together items stay together (numbered or plain); HOT first.")
 
 st.markdown("Provide your data using one of the methods below, then click Optimize.")
 
@@ -687,5 +699,6 @@ else:
         "- Expected columns (header row required): Ship To Attention, Lot Serial Number, Description 1, Location, Quantity\n"
         "- Width is parsed as the number after the last 'X' in Description 1 (e.g., '... X 1048' → 1048).\n"
         "- 'Ship Together-<n>' in Ship To Attention keeps matching items on the same load.\n"
+        "- Plain 'Ship Together' (no number) is also grouped by window token (e.g., F or F2).\n"
         "- HOT has highest priority; earlier windows are preferred; the algorithm packs tightly to reduce total loads."
     )
